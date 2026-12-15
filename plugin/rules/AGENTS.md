@@ -10,6 +10,7 @@
 2. **上下文减脂与结构化交付**：代码修改与代码审查子代理默认传 `contract="worker_done"`，由后端自动提炼 `handoff_card`（`status` / `summary` / `changed_files` / `tests_run` / `risks` / `review_findings` 及 `severity_counts`）并裁减冗长思考与终端日志；向用户汇报时只保留核心结论、变更文件列表与测试/审查状态，详细过程引导用户在右侧 Codex Subagents 面板查看。
 3. **并行防冲突**：同时派发多个 `workspace-write` 子代理前，必须确认各自操作的文件范围无交集。若存在重叠文件，强制改为串行执行，或先使用独立 Git Worktree 隔离。
 4. **工作目录对齐**：调用 `codex_open_monitor`、`codex_spawn` 或 `codex_review` 时，除非用户另有指定，否则一律显式传入当前聊天窗口的活动工作区路径作为 `cwd`，确保侧边栏面板默认目录与当前窗口保持一致。
+5. **自动唤醒侧边栏与方案上下文同步**：在主对话派发后台任务、Grill Me 拷问或方案分析子代理时，自动把当前主对话的核心目标、在讨论的方案要点与待确认问题提炼为简洁 `extra_context` 传给子代理，并随即调用 `codex_open_monitor(cwd=..., focus_subagent_id=<subagent_id 或 run_id>, conversation_brief=<3~6 行方案简报>, suggested_questions=[2~3 条针对当前方案的快捷追问])`，唤醒侧边栏直接聚焦该子代理，方便用户随时在侧边栏追问或把结论一键带回主对话。
 
 ---
 

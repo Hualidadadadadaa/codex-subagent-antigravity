@@ -25,7 +25,7 @@ MONITOR_ENTRYPOINT_META = {
     "ui": {"resourceUri": APP_RESOURCE_URI},
     "com.google.antigravity/ui": {
         "entrypoints": [
-            {"type": "aux_pane", "title": "Codex Subagents"},
+            {"type": "aux_pane", "title": "Codex Subagents", "hideFloatingComposer": True},
             {"type": "global", "title": "Codex Subagents"},
         ],
     },

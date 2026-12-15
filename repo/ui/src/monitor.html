@@ -13,6 +13,20 @@
       <div id="agent-tabs" class="agent-tabs"></div>
     </nav>
     <p id="monitor-notice" class="notice app-notice" role="status" hidden></p>
+    <details id="brief-banner" class="brief-banner" hidden>
+      <summary class="brief-summary">
+        <span class="brief-title">主对话方案上下文</span>
+        <span id="brief-preview" class="brief-preview"></span>
+        <span class="brief-head-actions">
+          <button id="brief-spawn" class="brief-head-btn" type="button" title="基于当前主对话方案新建只读分析子代理">基于此方案新建</button>
+          <button id="brief-dismiss" class="brief-head-btn subtle" type="button" title="暂时收起">×</button>
+        </span>
+      </summary>
+      <div class="brief-body">
+        <p id="brief-text" class="brief-text"></p>
+        <div id="brief-chips" class="brief-chips"></div>
+      </div>
+    </details>
     <div class="workbench">
       <aside id="overview" class="overview" aria-label="项目列表">
         <header class="overview-head">

@@ -101,9 +101,11 @@ _SERVER_INSTRUCTIONS = (
     "(retaining full conversation context while optionally switching model/effort), "
     "`codex_fork` to branch from an existing session, `codex_review` for code reviews, "
     "and `codex_wait`/`codex_poll`/`codex_cancel` when running subagents in parallel with `background=True`. "
-    "When launching background or multiple Codex subagents, you can call `codex_open_monitor()` once "
-    "to open or refresh the Codex Subagents auxiliary pane. Users can view live progress, inspect each "
-    "subagent, cancel runs, and resume with a different model. "
+    "When launching background, interactive, or plan-analysis Codex subagents from a conversation, "
+    "pass the current conversation's goal/plan summary via `extra_context` and call `codex_open_monitor("
+    "cwd=..., focus_subagent_id=<subagent_id or run_id>, conversation_brief=...)` so the Codex Subagents "
+    "side pane automatically wakes up focused on that subagent and lets the user ask follow-up questions "
+    "or send conclusions back to the main chat. "
     "On Windows, for work that needs access to system directories, COM, or global databases, use "
     '`sandbox="danger-full-access"` when deployment policy permits, or supply `add_dirs` for additional directories.'
 )
@@ -1012,6 +1014,8 @@ async def codex_spawn(
 
     if cwd:
         _remember_workspace_cwd(cwd)
+    if extra_context and extra_context.strip() and not ephemeral:
+        _save_conversation_brief(extra_context, cwd=cwd)
     return await _launch_run(
         mode="exec",
         prompt=prompt,
@@ -2117,6 +2121,61 @@ def _is_rate_limit_error(res: CodexRunResult) -> bool:
 _active_workspace_cwd: str | None = None
 _recent_workspace_cwds: list[str] = []
 _workspace_cache_path: Path | None = None
+_conversation_brief_cache: dict[str, Any] | None = None
+_conversation_brief_path: Path | None = None
+
+
+def _brief_state_file() -> Path:
+    return registry.path.parent / "conversation_brief.json"
+
+
+def _save_conversation_brief(
+    brief: str | None,
+    *,
+    cwd: str | None = None,
+    suggested_questions: list[str] | None = None,
+) -> dict[str, Any] | None:
+    global _conversation_brief_cache, _conversation_brief_path
+    text = redact_secrets(str(brief or "")).strip()
+    if not text:
+        return None
+    text = text[:2400]
+    questions = [
+        redact_secrets(str(q or "")).strip()[:160]
+        for q in (suggested_questions or [])
+        if str(q or "").strip()
+    ][:4]
+    record: dict[str, Any] = {
+        "brief": text,
+        "cwd": str(cwd or ""),
+        "suggested_questions": questions,
+        "updated_at": utc_now(),
+    }
+    path = _brief_state_file()
+    _conversation_brief_cache = record
+    _conversation_brief_path = path
+    with suppress(OSError):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    return record
+
+
+def _load_conversation_brief() -> dict[str, Any] | None:
+    global _conversation_brief_cache, _conversation_brief_path
+    path = _brief_state_file()
+    if _conversation_brief_path == path and _conversation_brief_cache is not None:
+        return dict(_conversation_brief_cache)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and isinstance(raw.get("brief"), str) and raw["brief"].strip():
+            _conversation_brief_cache = raw
+            _conversation_brief_path = path
+            return dict(raw)
+    except (OSError, ValueError):
+        pass
+    _conversation_brief_cache = None
+    _conversation_brief_path = path
+    return None
 
 
 def _find_active_writer_conflict(target_cwd: str | None, *, exclude_run_id: str | None = None) -> dict[str, Any] | None:
@@ -2313,7 +2372,8 @@ def _assemble_ui_snapshot(
         _compact_run_for_snapshot(snapshot, managed_ids) for snapshot in merged_active_runs
     ]
     default_cwd, workspace_roots = _resolve_workspace_context(explicit_cwd, list(client_roots or []), subagents)
-    return {
+    brief_record = _load_conversation_brief()
+    out: dict[str, Any] = {
         "ok": True,
         "server_time": utc_now(),
         "config": {
@@ -2330,6 +2390,9 @@ def _assemble_ui_snapshot(
         "active_runs": compact_runs,
         "subagents": subagents,
     }
+    if brief_record:
+        out["conversation_brief"] = brief_record
+    return out
 
 
 def _build_ui_snapshot(limit: int = 100, *, explicit_cwd: str | None = None, client_roots: list[str] | None = None) -> dict[str, Any]:
@@ -2360,14 +2423,20 @@ async def codex_open_monitor(
     filter_status: str | None = None,
     focus_subagent_id: str | None = None,
     cwd: str | None = None,
+    conversation_brief: str | None = None,
+    suggested_questions: list[str] | None = None,
 ) -> dict[str, Any]:
     """Open or refresh the Codex Subagents monitor with a live snapshot.
 
     Args:
         filter_status: Optional initial status filter for the monitor.
-        focus_subagent_id: Optional subagent ID to open in the monitor.
+        focus_subagent_id: Optional subagent_id or run_id to focus immediately in the monitor.
         cwd: Optional active workspace directory to bind as the default project path in the monitor.
+        conversation_brief: Optional concise summary of the current main-chat goal/plan to show in the pane.
+        suggested_questions: Optional list of up to 4 quick follow-up prompts for the user to click in the pane.
     """
+    if conversation_brief and conversation_brief.strip():
+        _save_conversation_brief(conversation_brief, cwd=cwd, suggested_questions=suggested_questions)
     snapshot = await _build_ui_snapshot_async(limit=16, explicit_cwd=cwd)
     # The opening result is also stored in the host conversation. The app polls for live details.
     fields = ("run_id", "subagent_id", "thread_id", "name", "cwd", "model", "status", "mode", "turn_count", "updated_at")

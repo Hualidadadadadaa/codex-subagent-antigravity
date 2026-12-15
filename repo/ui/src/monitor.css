@@ -917,6 +917,86 @@ button.diff-line-num:hover { color: var(--info); text-decoration: underline; }
   font-size: 9px;
 }
 
+/* Main conversation brief banner & quick-ask chips */
+.brief-banner {
+  flex: none;
+  border-bottom: 1px solid var(--edge);
+  background: var(--info-bg);
+  font-size: 12px;
+}
+.brief-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px var(--gutter, 14px);
+  cursor: pointer;
+  list-style: none;
+}
+.brief-summary::-webkit-details-marker { display: none; }
+.brief-title {
+  flex: none;
+  font-weight: 600;
+  color: var(--info);
+  font-size: 11.5px;
+}
+.brief-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.brief-head-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.brief-head-btn {
+  padding: 2px 7px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--page);
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.brief-head-btn:hover { background: var(--soft); }
+.brief-head-btn.subtle { color: var(--muted); padding: 2px 6px; }
+.brief-body {
+  padding: 2px var(--gutter, 14px) 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.brief-text {
+  margin: 0;
+  white-space: pre-wrap;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.45;
+  max-height: 120px;
+  overflow-y: auto;
+}
+.brief-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.brief-chip {
+  padding: 3px 9px;
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  background: var(--page);
+  color: var(--ink);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.brief-chip:hover { border-color: var(--info); color: var(--info); }
+.chat-bridge-btn.primary { border-color: var(--info); color: var(--info); }
+
 @media (min-width: 820px) {
   .workbench { grid-template-columns: clamp(302px, 32vw, 440px) minmax(0, 1fr); }
   .workspace .overview, .workspace[data-view="conversation"] .overview { display: flex; border-right: 1px solid var(--edge); }

@@ -22,6 +22,14 @@ const connection = byId("connection");
 const notice = byId("monitor-notice");
 const refresh = byId("refresh");
 const gcWorktreesBtn = byId("gc-worktrees");
+const briefBanner = byId("brief-banner");
+const briefPreview = byId("brief-preview");
+const briefText = byId("brief-text");
+const briefChips = byId("brief-chips");
+const briefSpawnBtn = byId("brief-spawn");
+const briefDismissBtn = byId("brief-dismiss");
+let dismissedBriefAt = "";
+let lastBriefAt = "";
 const spawnDialog = createSpawnDialog(
   spawnAgent,
   (message) => tell(notice, message, "error"),
@@ -248,6 +256,8 @@ function makeWindow(view) {
     loadFileDiff: (path) => (hasTools() && view.agent.id ? callTool("codex_ui_file_diff", { subagent_id: view.agent.id, path }, 10000) : Promise.resolve({ ok: false, error: "当前会话无可用 Diff 查询" })),
     annotations,
     editPrompt: (text) => w.composer.edit(text), prepareReply: (opts) => w.composer.prepare(opts),
+    get attachToChat() { return capabilities.updateModelContext ? (text, btn) => attachReplyToMainChat(view, text, btn) : null; },
+    get sendToChat() { return capabilities.message ? (text, btn) => sendReplyToMainChat(view, text, btn) : null; },
     get openLink() { return capabilities.openLinks ? async (url) => {
     try {
       const result = await app.openLink({ url });
@@ -520,6 +530,7 @@ function reconcile() {
   syncTabs();
   updateOverview();
   spawnDialog.sync(snapshot);
+  renderBriefBanner();
   void checkOrphanWorktrees();
   if (active) { updateWindow(active); loadDetail(active); }
   syncClock();
@@ -775,6 +786,127 @@ async function checkOrphanWorktrees() {
   } catch {
     gcWorktreesBtn.hidden = true;
   }
+}
+
+const DEFAULT_BRIEF_QUESTIONS = [
+  { label: "分析当前方案风险", prompt: "请结合当前主对话的方案与项目真实代码，逐条指出最关键的设计风险、隐含假设和可能踩坑点（只读分析）。", contract: "worker_done" },
+  { label: "对照代码查漏补缺", prompt: "请只读核对仓库现有实现，对照当前主对话讨论的方案列出遗漏的边界条件与更简洁的替代思路。", contract: "worker_done" },
+  { label: "Grill Me 拷问此方案", prompt: "请先只读核实仓库相关代码，再针对当前主对话方案执行 Grill Me 深度拷问：每轮只提 1 个最关键的设计分叉并给推荐选项。", contract: "grill_me" },
+];
+
+function openBriefSpawn(questionText = "", contract = "worker_done") {
+  const b = snapshot.conversation_brief;
+  const contextHeader = b?.brief ? `【主对话当前方案与上下文】\n${b.brief}\n\n` : "";
+  const taskBody = questionText || "请结合上述主对话方案，先只读核查项目代码再给出独立分析、风险清单与可执行建议。";
+  spawnDialog.open(snapshot, b?.cwd || null, active?.agent.cwd || views[0]?.agent.cwd, {
+    name: contract === "grill_me" ? "方案拷问" : "方案分析",
+    sandbox: "read-only",
+    contract,
+    prompt: `${contextHeader}${taskBody}`,
+  });
+}
+
+function renderBriefBanner() {
+  if (!briefBanner) return;
+  const b = snapshot.conversation_brief;
+  if (!b?.brief || (dismissedBriefAt && dismissedBriefAt === b.updated_at)) {
+    briefBanner.hidden = true;
+    return;
+  }
+  const isNew = Boolean(b.updated_at && b.updated_at !== lastBriefAt);
+  if (isNew) {
+    lastBriefAt = b.updated_at;
+    briefBanner.open = false;
+  }
+  briefBanner.hidden = false;
+  const flat = String(b.brief).replace(/\s+/g, " ").trim();
+  setText(briefPreview, flat.length > 52 ? `${flat.slice(0, 52)}…` : flat);
+  setText(briefText, b.brief);
+
+  const customQs = list(b.suggested_questions).filter(Boolean).map((q) => ({
+    label: String(q).length > 22 ? `${String(q).slice(0, 22)}…` : String(q),
+    prompt: String(q),
+    contract: "",
+  }));
+  const items = customQs.length ? [...customQs, DEFAULT_BRIEF_QUESTIONS[2]] : DEFAULT_BRIEF_QUESTIONS;
+  syncChildren(briefChips, items.map((item) => {
+    const chip = button(item.label, () => {
+      if (active?.window && active.agent.canResume && !active.agent.ephemeral) {
+        active.window.composer.prepare({
+          prompt: item.prompt,
+          ...(item.contract ? { contract: item.contract } : {}),
+        });
+      } else {
+        openBriefSpawn(item.prompt, item.contract || "worker_done");
+      }
+    }, "brief-chip");
+    chip.title = item.prompt;
+    return chip;
+  }));
+}
+
+async function attachReplyToMainChat(view, text, btn) {
+  if (!capabilities.updateModelContext) return;
+  const clipped = String(text || "").trim().slice(0, 12000);
+  if (!clipped) return;
+  btn.disabled = true;
+  try {
+    const label = `Codex 分析 · ${view.agent.name || view.agent.id || "子代理"}`;
+    await app.updateModelContext({
+      content: [
+        {
+          type: "text",
+          text: `【来自侧边栏 Codex 子代理（${view.agent.name || "Codex"}）的分析结论】\n\n${clipped}`,
+          _meta: { "com.google.antigravity/ui": { label } },
+        },
+      ],
+    });
+    flash(view, "已附加到主对话输入框，下条消息发送时自动带上此分析。", "success");
+  } catch (error) {
+    flash(view, `附加到主对话失败 · ${error.message}`, "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function sendReplyToMainChat(view, text, btn) {
+  if (!capabilities.message) return;
+  const clipped = String(text || "").trim().slice(0, 8000);
+  if (!clipped) return;
+  btn.disabled = true;
+  try {
+    const res = await app.sendMessage({
+      role: "user",
+      content: [
+        {
+          type: "text",
+          text: `以下是侧边栏 Codex 子代理（${view.agent.name || "Codex"}）针对当前方案给出的分析结论，请结合它继续讨论或推进：\n\n${clipped}`,
+        },
+      ],
+    });
+    if (res?.isError) throw new Error("主对话暂未接收消息");
+    flash(view, "已将分析结论发回主对话。", "success");
+  } catch (error) {
+    flash(view, `发回主对话失败 · ${error.message}`, "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+if (briefSpawnBtn) {
+  briefSpawnBtn.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openBriefSpawn();
+  });
+}
+if (briefDismissBtn) {
+  briefDismissBtn.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    dismissedBriefAt = snapshot.conversation_brief?.updated_at || "dismissed";
+    briefBanner.hidden = true;
+  });
 }
 
 if (gcWorktreesBtn) {

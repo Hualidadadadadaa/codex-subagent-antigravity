@@ -1693,6 +1693,29 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(res_cross.get("cross_repo"), res_cross)
         self.assertIn("git-common-dir", res_cross["error"])
 
+    async def test_open_monitor_persists_conversation_brief_and_redacts_secrets(self) -> None:
+        from mcp_app_bridge import MONITOR_ENTRYPOINT_META
+        entrypoints = MONITOR_ENTRYPOINT_META["com.google.antigravity/ui"]["entrypoints"]
+        aux = next(ep for ep in entrypoints if ep["type"] == "aux_pane")
+        self.assertTrue(aux.get("hideFloatingComposer"))
+        self.assertTrue(any(ep["type"] == "global" for ep in entrypoints))
+
+        opened = await self.server.codex_open_monitor(
+            cwd=str(self.workspace),
+            focus_subagent_id="run_demo123",
+            conversation_brief="主线方案：Route-Bypass 实验验证（附带误粘 sk-1234567890abcdef123456）",
+            suggested_questions=["分析当前方案风险", "核对 Phase 18 数据"],
+        )
+        self.assertTrue(opened["ok"], opened)
+        self.assertEqual(opened["focus_subagent_id"], "run_demo123")
+        brief = opened["conversation_brief"]
+        self.assertIn("Route-Bypass", brief["brief"])
+        self.assertNotIn("sk-1234567890abcdef123456", brief["brief"])
+        self.assertEqual(brief["suggested_questions"], ["分析当前方案风险", "核对 Phase 18 数据"])
+
+        snap = await self.server.codex_ui_snapshot()
+        self.assertEqual(snap["conversation_brief"]["brief"], brief["brief"])
+
 
 def live_server_parameters(temp: Path, workspace: Path) -> StdioServerParameters:
     from codex_runner import _format_toml_value, find_codex_binary, get_codex_home

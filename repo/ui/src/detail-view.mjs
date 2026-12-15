@@ -614,6 +614,16 @@ function turnElement(turn, ordinal, models, options) {
   if (turn.final_message) {
     reply.append(renderMessageContent(turn.final_message, options));
     footer.append(copyButton("复制回复", turn.final_message));
+    if (options.attachToChat) {
+      const attachBtn = button("附给主对话", () => void options.attachToChat(turn.final_message, attachBtn), "copy-button chat-bridge-btn");
+      attachBtn.title = "将本轮分析结论附加为 Antigravity 主对话下一条消息的上下文 Pill";
+      footer.append(attachBtn);
+    }
+    if (options.sendToChat) {
+      const sendBtn = button("发回主对话", () => void options.sendToChat(turn.final_message, sendBtn), "copy-button chat-bridge-btn primary");
+      sendBtn.title = "直接把本轮分析结论发送回当前 Antigravity 主对话继续讨论";
+      footer.append(sendBtn);
+    }
   }
   const tokens = element("span", "tokens");
   for (const [key, label] of tokenFields) {

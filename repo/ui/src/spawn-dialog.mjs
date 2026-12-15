@@ -273,7 +273,7 @@ export function createSpawnDialog(launch, report, inspectGit = null) {
         options.update(snapshot);
       }
     },
-    open(snapshot, project, fallback) {
+    open(snapshot, project, fallback, draft = null) {
       if (dialog.open) return;
       if (!pending) {
         refreshCwdOptions(snapshot);
@@ -286,6 +286,18 @@ export function createSpawnDialog(launch, report, inspectGit = null) {
         options.update(snapshot);
         const saved = readProjectDefaults(cwd.value);
         if (saved) options.applyPreset(saved);
+        if (draft && typeof draft === "object") {
+          if (draft.name) name.value = String(draft.name);
+          if (draft.prompt) prompt.value = String(draft.prompt);
+          if (draft.sandbox || draft.contract || draft.model || draft.effort) {
+            options.applyPreset({
+              ...(draft.model ? { model: draft.model } : {}),
+              ...(draft.effort ? { effort: draft.effort } : {}),
+              ...(draft.sandbox ? { sandbox: draft.sandbox } : {}),
+              ...(draft.contract !== undefined ? { contract: draft.contract } : {}),
+            });
+          }
+        }
         updateCwdStatus();
         updateGitHint();
         probeGitStatus(true);
