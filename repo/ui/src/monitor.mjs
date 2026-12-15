@@ -816,7 +816,7 @@ function renderBriefBanner() {
   const isNew = Boolean(b.updated_at && b.updated_at !== lastBriefAt);
   if (isNew) {
     lastBriefAt = b.updated_at;
-    briefBanner.open = false;
+    briefBanner.open = true;
   }
   briefBanner.hidden = false;
   const flat = String(b.brief).replace(/\s+/g, " ").trim();

@@ -996,6 +996,29 @@ button.diff-line-num:hover { color: var(--info); text-decoration: underline; }
 }
 .brief-chip:hover { border-color: var(--info); color: var(--info); }
 .chat-bridge-btn.primary { border-color: var(--info); color: var(--info); }
+.parent-context-card {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--edge);
+  border-left: 3px solid var(--info);
+  border-radius: 8px;
+  background: var(--info-bg);
+  font-size: 12px;
+}
+.parent-context-card > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--info);
+  font-size: 11.5px;
+}
+.parent-context-body {
+  margin: 5px 0 0;
+  white-space: pre-wrap;
+  color: var(--ink);
+  line-height: 1.45;
+  max-height: 160px;
+  overflow-y: auto;
+}
 
 @media (min-width: 820px) {
   .workbench { grid-template-columns: clamp(302px, 32vw, 440px) minmax(0, 1fr); }

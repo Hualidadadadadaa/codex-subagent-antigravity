@@ -201,7 +201,7 @@ function changingSection(host, build) {
     const focusKey = host.contains(focus) && focus.tagName === "SUMMARY" ? focus.parentElement.dataset.step : null;
     host.replaceChildren(...(data.length ? build(data) : []));
     for (const node of host.querySelectorAll("details")) {
-      node.open = open.has(node.dataset.step);
+      node.open = open.has(node.dataset.step) || (open.size === 0 && node.dataset.defaultOpen === "true");
       if (focusKey === node.dataset.step) node.firstElementChild.focus({ preventScroll: true });
     }
     return true;
@@ -574,10 +574,19 @@ function renderMessageContent(text, options) {
   return renderStructuredReply(text, options) || renderMarkdown(text, options);
 }
 
+function parentContextCard(text) {
+  const details = disclosure("主对话交接背景", "parent-context", "parent-context-card");
+  details.dataset.defaultOpen = "true";
+  details.open = true;
+  details.append(element("p", "parent-context-body", String(text).trim()));
+  return details;
+}
+
 function turnElement(turn, ordinal, models, options) {
   const node = element("article", "turn");
   node.dataset.ordinal = ordinal;
   node.setAttribute("aria-label", `第 ${ordinal} 轮`);
+  if (turn.parent_context) node.append(parentContextCard(turn.parent_context));
   const prompt = turn.prompt_text || turn.prompt_preview;
   if (prompt) node.append(promptBubble(prompt, options));
   const reply = element("section", "assistant-message");
@@ -681,11 +690,16 @@ function liveTurn(options) {
   const updates = element("div", "live-messages");
   card.append(head, steps.root, updates);
   root.append(prompt, card);
-  const setPrompt = changingSection(prompt, (text) => [promptBubble(text, options)]);
+  const setPrompt = changingSection(prompt, ([ctx, text]) => [
+    ...(ctx ? [parentContextCard(ctx)] : []),
+    ...(text ? [promptBubble(text, options)] : []),
+  ]);
   let previous = [];
   return { root, timer, update(run, sentPrompt = "") {
     const progress = run.progress ?? {};
-    const promptChanged = setPrompt(run.prompt_text || sentPrompt || run.prompt_preview || "");
+    const ctxText = run.parent_context || "";
+    const bodyText = run.prompt_text || sentPrompt || run.prompt_preview || "";
+    const promptChanged = setPrompt(ctxText || bodyText ? [ctxText, bodyText] : []);
     setText(timer, stopwatch(run));
     const eventType = progress.last_event_type || run.last_event_type || "";
     setText(event, eventType);

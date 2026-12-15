@@ -417,6 +417,7 @@ def _record_turn(
     model_switches: list[dict[str, Any]] | None = None,
     magpie_route: dict[str, Any] | None = None,
     upstream_diagnostics: dict[str, Any] | None = None,
+    parent_context: str | None = None,
 ) -> dict[str, Any]:
     turn_record = {
         "timestamp": utc_now(),
@@ -443,6 +444,8 @@ def _record_turn(
         "stderr_tail": redact_secrets(result.stderr_tail) if result.stderr_tail else "",
         "model_switches": list(model_switches or []),
     }
+    if parent_context and parent_context.strip():
+        turn_record["parent_context"] = _truncate_text(redact_secrets(parent_context.strip()), 4000)
     if magpie_route:
         turn_record["magpie_route"] = magpie_route
     if upstream_diagnostics and (upstream_diagnostics.get("issues") or upstream_diagnostics.get("reconnect_count")):
@@ -625,6 +628,7 @@ async def _launch_run(
                 "worktree": bool(worktree),
                 "prompt_preview": raw_prompt_preview,
                 "prompt_text": _truncate_text(full_prompt_text, 16384),
+                **({"parent_context": _truncate_text(redact_secrets(extra_context.strip()), 4000)} if extra_context and extra_context.strip() else {}),
             }
 
     _update_details(resume_entry, initial_options)
@@ -857,6 +861,7 @@ async def _launch_run(
                             model_switches=model_switches,
                             magpie_route=magpie_route,
                             upstream_diagnostics=upstream_diagnostics,
+                            parent_context=extra_context,
                         ))
                         run.subagent_id = recorded["subagent_id"]
                     resumable = bool(
