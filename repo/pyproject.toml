@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "codex-subagent-mcp"
-version = "0.2.0"
-description = "Run and monitor local Codex CLI sessions over MCP stdio."
+version = "0.3.0"
+description = "Run and monitor local Codex CLI subagents over MCP stdio for Antigravity with Magpie routing and review gates."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -17,8 +17,9 @@ dependencies = ["mcp>=1.2.0,<2.0.0", "anyio>=4", "tomli>=2; python_version < '3.
 mcp12 = ["mcp==1.2.0", "pydantic<2.14"]
 
 [project.urls]
-Homepage = "https://github.com/072688hl-ctrl/codex-subagent-mcp"
-Repository = "https://github.com/072688hl-ctrl/codex-subagent-mcp"
+Homepage = "https://github.com/Hualidadadadadaa/codex-subagent-antigravity"
+Repository = "https://github.com/Hualidadadadadaa/codex-subagent-antigravity"
+Upstream = "https://github.com/072688hl-ctrl/codex-subagent-mcp"
 
 [project.scripts]
 codex-subagent-mcp = "server:main"

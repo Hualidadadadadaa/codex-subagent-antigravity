@@ -541,11 +541,37 @@ function renderGrillCard(data, rawText, options) {
   return card;
 }
 
+function isStubContractCard(parsed) {
+  if (!parsed || typeof parsed.data !== "object") return false;
+  if (parsed.kind === "grill_me") {
+    const d = parsed.data;
+    const hasQ = Boolean(String(d.question || "").trim());
+    const hasOpts = Array.isArray(d.options) && d.options.length > 0;
+    const hasSpec = Boolean(String(d.decision_spec || "").trim());
+    return d.phase !== "aligned" && !hasQ && !hasOpts && !hasSpec;
+  }
+  return false;
+}
+
+function renderStubProgressChip(data) {
+  const chip = element("div", "contract-stub-progress");
+  chip.append(
+    element("span", "contract-stub-dot", "●"),
+    element("span", "", String(data?.topic || "正在核实上下文与代码事实…")),
+  );
+  return chip;
+}
+
 function renderStructuredReply(text, options) {
   const parsed = parseStructuredCard(text);
   if (!parsed) return null;
+  if (isStubContractCard(parsed)) return renderStubProgressChip(parsed.data);
   if (parsed.kind === "worker_done") return renderHandoffCard(parsed.data, text, options);
   return renderGrillCard(parsed.data, text, options);
+}
+
+function renderMessageContent(text, options) {
+  return renderStructuredReply(text, options) || renderMarkdown(text, options);
 }
 
 function turnElement(turn, ordinal, models, options) {
@@ -581,12 +607,12 @@ function turnElement(turn, ordinal, models, options) {
   }
   for (const line of messages(turn.intermediate_messages)) {
     const comment = element("div", "intermediate");
-    comment.append(renderMarkdown(line, options));
+    comment.append(renderMessageContent(line, options));
     reply.append(comment);
   }
   const footer = element("footer", "reply-foot");
   if (turn.final_message) {
-    reply.append(renderStructuredReply(turn.final_message, options) || renderMarkdown(turn.final_message, options));
+    reply.append(renderMessageContent(turn.final_message, options));
     footer.append(copyButton("复制回复", turn.final_message));
   }
   const tokens = element("span", "tokens");
@@ -659,7 +685,7 @@ function liveTurn(options) {
       progress.recent_file_changes ?? run.recent_file_changes ?? run.file_changes);
     const lines = messages(progress.live_messages ?? run.live_messages);
     if (!lines.length) lines.push(...messages(progress.last_message_preview || run.final_message));
-    const next = lines.map((text, index) => previous[index]?.text === text ? previous[index] : { text, node: renderMarkdown(text, options) });
+    const next = lines.map((text, index) => previous[index]?.text === text ? previous[index] : { text, node: renderMessageContent(text, options) });
     const changed = promptChanged || stepsChanged || next.length !== previous.length || next.some((item, i) => item !== previous[i]);
     syncChildren(updates, next.map((item) => item.node));
     previous = next;

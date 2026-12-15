@@ -13,6 +13,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
+import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -266,6 +269,8 @@ async def _finish_run(run: ActiveRun, payload: dict[str, Any]) -> None:
         await run.watchdog
         run.watchdog = None
     await _persist_run_snapshot(run)
+    with suppress(Exception):
+        await anyio.to_thread.run_sync(registry.release_workspace_locks, run.run_id)
     run.task = None
 
     # Move this entry to the end so completed runs are ordered by completion.
@@ -557,6 +562,11 @@ async def _launch_run(
     except (OSError, RuntimeError, ValueError) as exc:
         return {"ok": False, "error": str(exc)}
 
+    if resume_entry is not None:
+        subagent_id = resume_entry["subagent_id"]
+    full_prompt_text = prompt if prompt is not None else raw_prompt_preview
+    run_id = f"run_{uuid.uuid4().hex[:10]}"
+
     if (
         mode in ("exec", "fork")
         and initial_options["sandbox"] in ("workspace-write", "danger-full-access")
@@ -564,24 +574,31 @@ async def _launch_run(
         and not force
         and initial_options.get("cwd")
     ):
-        conflict = _find_active_writer_conflict(initial_options["cwd"])
-        if conflict is not None:
+        writable_roots = [initial_options["cwd"], *(initial_options.get("add_dirs") or [])]
+        acquired, conflict = await anyio.to_thread.run_sync(
+            partial(
+                registry.try_acquire_workspace_locks,
+                run_id,
+                writable_roots,
+                pid=os.getpid(),
+                owner_host=LOCAL_HOST,
+                name=name,
+                subagent_id=subagent_id,
+            )
+        )
+        if not acquired and conflict is not None:
             return {
                 "ok": False,
                 "error": (
-                    f"目录 {initial_options['cwd']!r} 已有运行中的写入子代理"
-                    f"（{conflict.get('name') or conflict.get('run_id')}），为避免并发写冲突已拦截。"
+                    f"工作区路径 {conflict.get('requested_path') or initial_options['cwd']!r} 与运行中的写入子代理"
+                    f"（{conflict.get('name') or conflict.get('run_id')}，占用 {conflict.get('root_path')!r}）存在目录重叠，已原子拦截并发写入。"
                     "请开启 worktree=True 隔离，或显式传 force=True 强制并行。"
                 ),
                 "conflict_run_id": conflict.get("run_id"),
                 "conflict_subagent_id": conflict.get("subagent_id"),
+                "conflict_root_path": conflict.get("root_path"),
                 "suggested_fix": "worktree=True",
             }
-
-    if resume_entry is not None:
-        subagent_id = resume_entry["subagent_id"]
-    full_prompt_text = prompt if prompt is not None else raw_prompt_preview
-    run_id = f"run_{uuid.uuid4().hex[:10]}"
     acc = CodexEventAccumulator()
     run = ActiveRun(
         run_id=run_id,
@@ -1244,10 +1261,44 @@ async def codex_review(
 
 _MAX_VERIFY_RETRIES = 2
 
+_VERIFY_SECRET_ENV_RE = re.compile(
+    r"(?:_API_KEY|_TOKEN|_SECRET|_PASSWORD|_CREDENTIAL|^OPENAI_|^ANTHROPIC_|^GEMINI_|^GH_TOKEN$|^GITHUB_TOKEN$|^AWS_SECRET|^GOOGLE_APPLICATION_CREDENTIALS$)",
+    re.IGNORECASE,
+)
+_SHELL_META_RE = re.compile(r"[|&;<>`$\n\r]")
+
+
+def _sanitize_verify_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Strip host secret/credential env vars before running local verify_cmd."""
+    source = os.environ if base_env is None else base_env
+    return {k: v for k, v in source.items() if not _VERIFY_SECRET_ENV_RE.search(k)}
+
+
+def _try_parse_exec_argv(cmd: str) -> list[str] | None:
+    """Parse simple commands for shell-free exec when executable resolves directly."""
+    stripped = (cmd or "").strip()
+    if not stripped or _SHELL_META_RE.search(stripped):
+        return None
+    try:
+        tokens = shlex.split(stripped, posix=(os.name != "nt"))
+    except ValueError:
+        return None
+    if not tokens:
+        return None
+    if os.name == "nt":
+        tokens = [t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in ("'", '"') else t for t in tokens]
+    exe = tokens[0]
+    resolved = shutil.which(exe) if not Path(exe).is_file() else exe
+    if not resolved:
+        return None
+    if os.name == "nt" and Path(resolved).suffix.lower() not in (".exe", ".com"):
+        return None
+    return [resolved, *tokens[1:]]
+
 
 async def _run_verify_cmd(cmd: str, cwd: str, timeout: float = 180.0) -> dict[str, Any]:
-    """Execute a local verification command in `cwd` inside its own process group, returning redacted tail-40 output."""
-    extra_kwargs: dict[str, Any] = {}
+    """Execute a local verification command in `cwd` with sanitized env and process-group isolation."""
+    extra_kwargs: dict[str, Any] = {"env": _sanitize_verify_env()}
     if os.name == "nt":
         extra_kwargs["creationflags"] = (
             getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -1256,14 +1307,27 @@ async def _run_verify_cmd(cmd: str, cwd: str, timeout: float = 180.0) -> dict[st
     else:
         extra_kwargs["start_new_session"] = True
 
-    proc = await asyncio.create_subprocess_shell(
-        cmd,
-        cwd=cwd,
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        **extra_kwargs,
-    )
+    exec_argv = _try_parse_exec_argv(cmd)
+    if exec_argv is not None:
+        shell_mode = False
+        proc = await asyncio.create_subprocess_exec(
+            *exec_argv,
+            cwd=cwd,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            **extra_kwargs,
+        )
+    else:
+        shell_mode = True
+        proc = await asyncio.create_subprocess_shell(
+            cmd,
+            cwd=cwd,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            **extra_kwargs,
+        )
     timed_out = False
     try:
         raw_out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
@@ -1287,6 +1351,7 @@ async def _run_verify_cmd(cmd: str, cwd: str, timeout: float = 180.0) -> dict[st
     rc = -1 if timed_out else (proc.returncode if proc.returncode is not None else -1)
     return {
         "command": cmd,
+        "shell_mode": shell_mode,
         "ok": rc == 0 and not timed_out,
         "exit_code": rc,
         "timed_out": timed_out,
@@ -1546,6 +1611,38 @@ async def codex_write_review_loop(
                     "writer_handoff": writer_card,
                     "review_handoff": last_review_card,
                     "error": review_res.get("error") or "; ".join(review_res.get("errors") or []),
+                },
+                run_ref=last_review_run_id,
+                loop_cwd=writer_cwd,
+            )
+
+        # Fail-Closed gate: only a valid, strict (non-fallback) worker_done review card may pass.
+        review_valid = (
+            isinstance(last_review_card, dict)
+            and last_review_card.get("contract") == "worker_done"
+            and not bool(last_review_card.get("fallback_parsed"))
+            and last_review_card.get("status") not in ("failed", "blocked")
+            and bool(str(last_review_card.get("summary") or "").strip())
+        )
+        if not review_valid:
+            review_rounds[-1]["review_incomplete"] = True
+            return _finish_loop(
+                {
+                    "ok": False,
+                    "run_id": last_review_run_id,
+                    "stage": "review",
+                    "status": "review_incomplete",
+                    "needs_action": True,
+                    "review_incomplete": True,
+                    "writer_subagent_id": writer_sid,
+                    "reviewer_subagent_id": reviewer_sid,
+                    "writer_model": eff_writer_model,
+                    "reviewer_model": eff_reviewer_model,
+                    "review_rounds": review_rounds,
+                    "verify_runs": verify_runs,
+                    "writer_handoff": writer_card,
+                    "review_handoff": last_review_card,
+                    "error": "审查员未按严格 worker_done 契约输出有效结构化审查报告（Fail-Closed 已阻止误判通过）。",
                 },
                 run_ref=last_review_run_id,
                 loop_cwd=writer_cwd,

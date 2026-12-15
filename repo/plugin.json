@@ -2,15 +2,15 @@
   "name": "codex-subagent",
   "displayName": "Codex Subagents",
   "description": "Run local Codex CLI sessions from Antigravity. Follow background work in the monitor, review changes, and continue a previous conversation.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": {
-    "name": "072688hl-ctrl",
-    "url": "https://github.com/072688hl-ctrl"
+    "name": "Hualidadadadadaa",
+    "url": "https://github.com/Hualidadadadadaa"
   },
-  "homepage": "https://github.com/072688hl-ctrl/codex-subagent-mcp",
+  "homepage": "https://github.com/Hualidadadadadaa/codex-subagent-antigravity",
   "repository": {
     "type": "git",
-    "url": "https://github.com/072688hl-ctrl/codex-subagent-mcp"
+    "url": "https://github.com/Hualidadadadadaa/codex-subagent-antigravity"
   },
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

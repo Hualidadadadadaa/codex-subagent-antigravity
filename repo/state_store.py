@@ -116,7 +116,7 @@ class SubagentRegistry:
                 db.execute("CREATE INDEX subagents_thread ON subagents (thread_id)")
                 db.execute("CREATE INDEX subagents_name ON subagents (name)")
                 self._migrate_legacy(db, legacy_path)
-            elif version not in (1, 2, 3):
+            elif version not in (1, 2, 3, 4):
                 raise sqlite3.DatabaseError(f"Unsupported registry schema version {version} in {self.path}")
 
             columns = [(row[1], row[2], row[3], row[5]) for row in db.execute("PRAGMA table_info(subagents)")]
@@ -151,7 +151,23 @@ class SubagentRegistry:
                 db.execute("CREATE TABLE cancel_requests (run_id TEXT PRIMARY KEY, requested_at TEXT NOT NULL)")
                 # SQLite can scan this index backwards, including its implicit rowid tie-breaker.
                 db.execute("CREATE INDEX active_runs_order ON active_runs ((status = 'running'), updated_at)")
-                db.execute("PRAGMA user_version = 3")
+
+            if version < 4:
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS workspace_locks (
+                        run_id TEXT NOT NULL,
+                        root_path TEXT NOT NULL,
+                        norm_path TEXT NOT NULL,
+                        pid INTEGER,
+                        owner_host TEXT NOT NULL,
+                        name TEXT,
+                        subagent_id TEXT,
+                        acquired_at TEXT NOT NULL,
+                        PRIMARY KEY (run_id, norm_path)
+                    )
+                """)
+                db.execute("CREATE INDEX IF NOT EXISTS workspace_locks_norm ON workspace_locks (norm_path)")
+                db.execute("PRAGMA user_version = 4")
 
             columns = [(row[1], row[2], row[3], row[5]) for row in db.execute("PRAGMA table_info(active_runs)")]
             if columns != [
@@ -506,6 +522,7 @@ class SubagentRegistry:
             )
             if status != "running":
                 db.execute("DELETE FROM cancel_requests WHERE run_id = ?", (snapshot["run_id"],))
+                db.execute("DELETE FROM workspace_locks WHERE run_id = ?", (snapshot["run_id"],))
                 db.execute(
                     """
                     DELETE FROM active_runs WHERE rowid IN (
@@ -515,6 +532,107 @@ class SubagentRegistry:
                     """,
                     (max(0, max_completed),),
                 )
+
+    @staticmethod
+    def _normalize_lock_path(raw: str | Path) -> tuple[str, str]:
+        resolved = str(Path(raw).expanduser().resolve())
+        norm = os.path.normcase(os.path.normpath(resolved))
+        return resolved, norm
+
+    @staticmethod
+    def _paths_overlap(norm_a: str, norm_b: str) -> bool:
+        if norm_a == norm_b:
+            return True
+        sep = os.sep
+        a_prefix = norm_a if norm_a.endswith(sep) else norm_a + sep
+        b_prefix = norm_b if norm_b.endswith(sep) else norm_b + sep
+        return norm_b.startswith(a_prefix) or norm_a.startswith(b_prefix)
+
+    def try_acquire_workspace_locks(
+        self,
+        run_id: str,
+        paths: list[str | Path],
+        *,
+        pid: int | None = None,
+        owner_host: str = LOCAL_HOST,
+        name: str | None = None,
+        subagent_id: str | None = None,
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Atomically claim writable directory locks in a BEGIN IMMEDIATE transaction.
+
+        Checks exact match AND parent/child overlap across all requested paths (cwd + add_dirs),
+        and automatically reaps stale locks left behind by dead local processes or terminal runs.
+        """
+        normalized: list[tuple[str, str]] = []
+        seen_norm: set[str] = set()
+        for raw in paths:
+            if not raw:
+                continue
+            resolved, norm = self._normalize_lock_path(raw)
+            if norm not in seen_norm:
+                seen_norm.add(norm)
+                normalized.append((resolved, norm))
+        if not normalized:
+            return True, None
+
+        now = utc_now()
+        eff_pid = os.getpid() if pid is None else pid
+        with self._connect() as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute(
+                "SELECT run_id, root_path, norm_path, pid, owner_host, name, subagent_id, acquired_at FROM workspace_locks"
+            ).fetchall()
+            stale_runs: set[str] = set()
+            live_rows: list[tuple[Any, ...]] = []
+            for row in rows:
+                l_run_id, _root, _norm, l_pid, l_host, _name, _sid, _acq = row
+                if l_run_id == run_id:
+                    continue
+                if l_host == LOCAL_HOST and l_pid is not None and pid_is_dead(l_pid):
+                    stale_runs.add(l_run_id)
+                    continue
+                ar = db.execute("SELECT status FROM active_runs WHERE run_id = ?", (l_run_id,)).fetchone()
+                if ar is not None and ar[0] != "running":
+                    stale_runs.add(l_run_id)
+                    continue
+                live_rows.append(row)
+
+            if stale_runs:
+                db.executemany("DELETE FROM workspace_locks WHERE run_id = ?", [(rid,) for rid in stale_runs])
+
+            for req_resolved, req_norm in normalized:
+                for row in live_rows:
+                    l_run_id, l_root, l_norm, l_pid, l_host, l_name, l_sid, l_acq = row
+                    if self._paths_overlap(req_norm, l_norm):
+                        return False, {
+                            "run_id": l_run_id,
+                            "root_path": l_root,
+                            "requested_path": req_resolved,
+                            "pid": l_pid,
+                            "owner_host": l_host,
+                            "name": l_name,
+                            "subagent_id": l_sid,
+                            "acquired_at": l_acq,
+                        }
+
+            db.executemany(
+                """
+                INSERT OR REPLACE INTO workspace_locks (
+                    run_id, root_path, norm_path, pid, owner_host, name, subagent_id, acquired_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (run_id, resolved, norm, eff_pid, owner_host, name, subagent_id, now)
+                    for resolved, norm in normalized
+                ],
+            )
+            return True, None
+
+    def release_workspace_locks(self, run_id: str) -> int:
+        with self._connect() as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            cur = db.execute("DELETE FROM workspace_locks WHERE run_id = ?", (run_id,))
+            return cur.rowcount
 
     def reconcile_running(self) -> None:
         with self._connect() as db:

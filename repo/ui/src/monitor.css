@@ -901,6 +901,21 @@ button.diff-line-num:hover { color: var(--info); text-decoration: underline; }
   font-size: 12px;
   line-height: 1.45;
 }
+.contract-stub-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.contract-stub-dot {
+  color: var(--info);
+  font-size: 9px;
+}
 
 @media (min-width: 820px) {
   .workbench { grid-template-columns: clamp(302px, 32vw, 440px) minmax(0, 1fr); }

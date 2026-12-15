@@ -58,7 +58,13 @@ def temporary_directory(prefix: str):
     finally:
         if directory.resolve() != directory:
             raise RuntimeError(f"Temporary directory moved outside its original path: {directory}")
-        shutil.rmtree(directory)
+
+        def _force_remove(func, path, _exc):
+            with suppress(OSError):
+                os.chmod(path, 0o700)
+            func(path)
+
+        shutil.rmtree(directory, onexc=_force_remove)
 
 
 def mcp_environment(**overrides: str) -> dict[str, str]:
@@ -340,11 +346,12 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
         self.registry.upsert_active_run(snap)
         with sqlite3.connect(self.registry.path) as db:
             before = db.execute("PRAGMA table_info(active_runs)").fetchall()
-            db.executescript("DROP TABLE ui_state; DROP TABLE cancel_requests; DROP INDEX active_runs_order; PRAGMA user_version=2;")
+            db.executescript("DROP TABLE ui_state; DROP TABLE cancel_requests; DROP TABLE workspace_locks; DROP INDEX active_runs_order; PRAGMA user_version=2;")
         reopened = self.store.SubagentRegistry(self.registry.path)
         with sqlite3.connect(self.registry.path) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
             self.assertEqual(db.execute("PRAGMA table_info(active_runs)").fetchall(), before)
+            self.assertIsNotNone(db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='workspace_locks'").fetchone())
             plan = db.execute("EXPLAIN QUERY PLAN SELECT run_id,data FROM active_runs ORDER BY (status='running') DESC, updated_at DESC, rowid DESC LIMIT 5").fetchall()
             self.assertNotIn("TEMP B-TREE", str(plan))
             db.execute("BEGIN IMMEDIATE")
@@ -1571,6 +1578,120 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
             saved = self.registry.resolve(res["subagent_id"])
             self.assertEqual(saved["turns"][-1]["magpie_route"]["trace"], fake_route["trace"])
             self.assertEqual(saved["turns"][-1]["upstream_diagnostics"]["reconnect_count"], 2)
+
+    async def test_review_gate_fail_closed_on_non_json_review(self) -> None:
+        writer_ok = json.dumps({
+            "contract": "worker_done",
+            "status": "needs_review",
+            "summary": "updated auth handler",
+            "changed_files": ["auth.py"],
+            "tests_run": [],
+            "risks": [],
+            "review_findings": [],
+            "decision_question": "",
+            "decision_options": [],
+        })
+
+        async def fake_exec(**kwargs):
+            is_review = kwargs.get("sandbox") == "read-only"
+            return self.runner.CodexRunResult(
+                ok=True,
+                exit_code=0,
+                thread_id=kwargs.get("session_id") or (BRANCH_THREAD if is_review else PARENT_THREAD),
+                # Reviewer exits 0 with non-JSON prose (would previously fail-open as P0=0, P1=0!)
+                final_message="Found critical SQL injection in auth.py!" if is_review else writer_ok,
+                cwd=kwargs.get("cwd"),
+                model=kwargs.get("model"),
+                sandbox=kwargs.get("sandbox"),
+            )
+
+        with patch.object(self.server, "execute_codex", side_effect=fake_exec):
+            res = await self.server.codex_write_review_loop(
+                "fix auth", cwd=str(self.workspace), writer_model="auto/gpt-6.3-astra"
+            )
+            self.assertFalse(res["ok"], res)
+            self.assertEqual(res["status"], "review_incomplete")
+            self.assertTrue(res.get("review_incomplete"))
+            self.assertTrue(res.get("needs_action"))
+            self.assertEqual(res["short_view"]["status"], "needs_action")
+            self.assertIn("Fail-Closed", res["short_view"]["next_step"])
+
+    def test_atomic_workspace_locks_overlap_and_stale_reap(self) -> None:
+        sub_dir = self.workspace / "nested" / "pkg"
+        sub_dir.mkdir(parents=True)
+        other_dir = self.case_dir / "unrelated"
+        other_dir.mkdir()
+
+        ok, conflict = self.registry.try_acquire_workspace_locks("run_a", [self.workspace], name="writer-a")
+        self.assertTrue(ok)
+        self.assertIsNone(conflict)
+
+        # Same path, child path, parent path, and overlapping add_dirs must all be blocked atomically
+        for label, req_paths in (
+            ("same", [self.workspace]),
+            ("child", [sub_dir]),
+            ("parent", [self.workspace.parent]),
+            ("add_dirs", [other_dir, sub_dir]),
+        ):
+            ok2, c2 = self.registry.try_acquire_workspace_locks(f"run_{label}", req_paths)
+            self.assertFalse(ok2, f"Expected overlap block for {label}")
+            self.assertEqual(c2["run_id"], "run_a")
+
+        # Unrelated sibling directory succeeds
+        ok_other, _ = self.registry.try_acquire_workspace_locks("run_other", [other_dir])
+        self.assertTrue(ok_other)
+
+        # Dead-PID stale lock is reaped automatically
+        ok_stale, _ = self.registry.try_acquire_workspace_locks("run_dead", [self.case_dir / "dead_ws"], pid=99999999)
+        self.assertTrue(ok_stale)
+        with patch.object(self.store, "pid_is_dead", side_effect=lambda p: p == 99999999):
+            ok_reclaimed, _ = self.registry.try_acquire_workspace_locks("run_new", [self.case_dir / "dead_ws"])
+            self.assertTrue(ok_reclaimed)
+
+        # Releasing run_a allows re-acquiring self.workspace
+        self.assertGreaterEqual(self.registry.release_workspace_locks("run_a"), 1)
+        ok_after, _ = self.registry.try_acquire_workspace_locks("run_after", [sub_dir])
+        self.assertTrue(ok_after)
+        self.registry.release_workspace_locks("run_other")
+        self.registry.release_workspace_locks("run_new")
+        self.registry.release_workspace_locks("run_after")
+
+    def test_safe_merge_worktree_rejects_cross_repo_and_verify_env_sanitized(self) -> None:
+        # 1. verify_cmd env sanitization strips secrets while keeping runtime essentials
+        cleaned = self.server._sanitize_verify_env({
+            "PATH": "/usr/bin",
+            "PYTHONPATH": "src",
+            "OPENAI_API_KEY": "sk-secret",
+            "ANTHROPIC_API_KEY": "ant-secret",
+            "GH_TOKEN": "ghp_secret",
+            "CUSTOM_TOKEN": "tok-secret",
+        })
+        self.assertEqual(cleaned, {"PATH": "/usr/bin", "PYTHONPATH": "src"})
+        self.assertIsNone(self.server._try_parse_exec_argv("pytest && rm -rf /"))
+        self.assertIsNotNone(self.server._try_parse_exec_argv(f'"{sys.executable}" -V'))
+
+        # 2. safe_merge_worktree rejects cross-repo merge via git-common-dir verification
+        import git_ops
+        if not git_ops.find_git_binary():
+            return
+        repo_a = self.case_dir / "repo_a"
+        repo_b = self.case_dir / "repo_b"
+        wt_a = self.case_dir / "wt_a"
+        repo_a.mkdir()
+        repo_b.mkdir()
+        for r in (repo_a, repo_b):
+            git_ops._run_git(r, ["init", "-b", "main"])
+            git_ops._run_git(r, ["config", "user.email", "test@example.com"])
+            git_ops._run_git(r, ["config", "user.name", "Test"])
+            (r / "a.txt").write_text("init\n", encoding="utf-8")
+            git_ops._run_git(r, ["add", "a.txt"])
+            git_ops._run_git(r, ["commit", "-m", "init"])
+        rc, _, err = git_ops._run_git(repo_a, ["worktree", "add", "-b", "feat-a", str(wt_a)])
+        self.assertEqual(rc, 0, err)
+        res_cross = git_ops.safe_merge_worktree(wt_a, target_cwd=str(repo_b))
+        self.assertFalse(res_cross["ok"], res_cross)
+        self.assertTrue(res_cross.get("cross_repo"), res_cross)
+        self.assertIn("git-common-dir", res_cross["error"])
 
 
 def live_server_parameters(temp: Path, workspace: Path) -> StdioServerParameters:

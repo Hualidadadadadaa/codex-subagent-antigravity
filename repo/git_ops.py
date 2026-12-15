@@ -308,6 +308,34 @@ def safe_merge_worktree(
     if os.path.normcase(source_root) == os.path.normcase(dest_root):
         return {"ok": False, "error": "当前子代理位于主工作区本身，无需合并 Worktree。"}
 
+    if not info["is_linked_worktree"]:
+        return {
+            "ok": False,
+            "cross_repo": True,
+            "error": "来源目录不是关联的 Git Worktree，已拒绝执行 Worktree 安全合并。",
+        }
+
+    def _git_common_dir(repo_dir: str) -> str | None:
+        rc_c, out_c, _ = _run_git(repo_dir, ["rev-parse", "--git-common-dir"])
+        if rc_c != 0 or not out_c.strip():
+            return None
+        p = Path(out_c.strip())
+        if not p.is_absolute():
+            p = Path(repo_dir) / p
+        try:
+            return os.path.normcase(str(p.resolve()))
+        except OSError:
+            return None
+
+    src_common = _git_common_dir(source_root)
+    dst_common = _git_common_dir(dest_root)
+    if not src_common or not dst_common or src_common != dst_common:
+        return {
+            "ok": False,
+            "cross_repo": True,
+            "error": "来源 Worktree 与目标目录不属于同一个 Git 仓库（git-common-dir 不一致），已拦截跨仓库合并。",
+        }
+
     if info["dirty"]:
         return {
             "ok": False,

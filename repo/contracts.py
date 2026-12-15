@@ -133,7 +133,8 @@ GRILL_ME_INSTRUCTIONS = (
     "2. 沿着设计决策树，每轮只提出 1 个最关键、影响面最大的未决分叉问题（phase = \"interviewing\"），给出 2~4 个互斥清晰的选项（options），标明唯一推荐项（recommended = true）及各自权衡（tradeoff）；\n"
     "3. 每轮把用户已经拍板的决策累积记录到 resolved_decisions，不要重复询问已确定的问题；\n"
     "4. 当所有核心边界、数据流、异常处理与验收标准都已明确时，将 phase 设为 \"aligned\"，question 与 options 置空，并在 decision_spec 中输出一份清晰可执行的设计落地规格（Markdown）。\n"
-    "5. 最终回复必须严格输出符合 JSON Schema 的单个 JSON 对象（contract 固定为 \"grill_me\"）。"
+    "5. 最终回复必须严格输出符合 JSON Schema 的单个 JSON 对象（contract 固定为 \"grill_me\"）。\n"
+    "6. 在查文件、执行命令或思考过程中，严禁提前输出空的或未完成的中间草稿 JSON；仅在完成本轮核实后输出唯一一个最终 JSON 对象。"
 )
 
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", re.IGNORECASE)
@@ -407,7 +408,7 @@ def _normalize_short_status(
         return "running"
     if (
         needs_action
-        or st in ("needs_action", "needs_decision", "blocked")
+        or st in ("needs_action", "needs_decision", "blocked", "review_incomplete")
         or (isinstance(card, dict) and card.get("status") in ("needs_decision", "blocked"))
         or (isinstance(card, dict) and card.get("contract") == "grill_me" and card.get("waiting_for_user"))
     ):
@@ -522,6 +523,8 @@ def build_short_view(
                 eff_next = f"请向用户呈现本轮分叉问题，确认后调用 codex_send('{eff_sid}', ...) 继续下一轮对齐。"
             elif payload.get("circuit_breaker_tripped"):
                 eff_next = "异构写-审-修已达熔断上限，请向用户呈报未解决的 P0/P1 分歧并由用户裁决。"
+            elif str(payload.get("status") or "").lower() == "review_incomplete":
+                eff_next = "审查员未返回符合严格 worker_done 契约的有效审查报告（Fail-Closed 已阻止误判通过），请在右侧面板查看原始输出或重新派发审查。"
             elif eff_stage == "verify":
                 eff_next = f"本地 verify_cmd 自检连续失败，请检查报错摘要后决定人工介入或续跑 codex_send('{eff_sid}', ...)。"
             elif isinstance(card, dict) and card.get("needs_decision"):

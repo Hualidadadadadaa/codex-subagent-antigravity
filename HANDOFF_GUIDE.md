@@ -16,12 +16,13 @@
    - 先只读核实本地代码/论文事实，逐轮抛 1 个关键决策分叉，对齐后一键切入实施；
    - 统一 **Short View 4 要素电报回执**（状态 / 1~3 句摘要 / 变更文件统计 / 下一步建议），不把长日志塞回主对话。
 3. **自动「写 → 自检 → 异构审 → 修」闭环（`codex_write_review_loop`）**：
-   - 支持可选 `verify_cmd` 本地编译/单测门禁（失败先打回原写手，省去高价 Review）；
-   - 通过后自动派异构模型只读审查 `git diff`（GPT 写 ↔ Claude 审），存在 P0/P1 自动打回（最多 2 轮熔断）。
-4. **Windows 与多渠道工程加固**：
-   - Windows 进程树级联清理（`CREATE_NEW_PROCESS_GROUP` + `taskkill /T /F`），防止孙子进程锁死 Worktree；
-   - `stderr` 与落库凭据自动脱敏（`sk-...`、`Bearer ...`、`*_API_KEY=...`）；
-   - `NO_PROXY` 本地回环防代理劫持、Magpie 路由轨迹追踪（`/v1/magpie/route`）与常见上游故障中文诊断。
+   - 支持可选 `verify_cmd` 本地编译/单测门禁（自动剥离宿主凭据环境变量，简单命令优先无 Shell 执行，失败先打回原写手省去高价 Review）；
+   - 通过后自动派异构模型只读审查 `git diff`（GPT 写 ↔ Claude 审），采用 **Fail-Closed 门禁**（审查员未输出严格 `worker_done` 报告时状态置为 `review_incomplete`，绝不误判通过），存在 P0/P1 自动打回（最多 2 轮熔断）。
+4. **Windows 与并发工程加固（v0.3.0）**：
+   - SQLite `BEGIN IMMEDIATE` **原子工作区写锁**（拦截同目录、父子目录及 `add_dirs` 重叠写入，自动回收已死 PID 残留锁）；
+   - Worktree 安全合并补齐 **`git-common-dir` 同仓校验**（拦截跨仓库误合并）；
+   - Windows 进程树级联清理（`CREATE_NEW_PROCESS_GROUP` + `taskkill /T /F`）、`stderr` 凭据脱敏、`NO_PROXY` 本地回环防代理劫持、Magpie 路由轨迹追踪（`/v1/magpie/route`）与上游故障中文诊断；
+   - `install.ps1` 支持 `repo.next` 暂存校验后再切换并保留 `repo.prev` 失败自动回滚。
 
 ---
 
