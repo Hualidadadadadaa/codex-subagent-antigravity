@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "codex-subagent": {
+      "command": "{{VENV_EXE}}",
+      "args": [],
+      "env": {
+        "CODEX_HOME": "{{CODEX_HOME}}",
+        "CODEX_SUBAGENT_STATE_DIR": "{{STATE_DIR}}",
+        "CODEX_SUBAGENT_UI_HTML": "{{UI_HTML}}",
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONUTF8": "1"
+      }
+    }
+  }
+}
