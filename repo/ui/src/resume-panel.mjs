@@ -297,7 +297,7 @@ export function createResumePanel(submit, cancel) {
     form.dataset.running = String(isRunning);
     prompt.readOnly = agent.ephemeral;
     prompt.placeholder = agent.ephemeral ? "临时会话运行中" : isRunning
-      ? "运行中… 可先拟好下一条消息或预选切换的模型"
+      ? "运行中 · 发送将中止当前轮并原地续跑（或等本轮完成后再追问）"
       : "给子代理发消息…";
     options.update(snapshot, agent);
     updateSend();

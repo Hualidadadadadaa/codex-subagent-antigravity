@@ -96,6 +96,7 @@ const narrowCode = matchMedia("(width < 460px)");
 let codeWrap, wrapEdited = false, overviewEdited = false, selectionMade = false;
 let savedState, stateReady = false, stateAvailable = false, stateWriting = false, stateTimer, savedSignature, queuedSignature;
 let explicitFilter, pendingFocus, inputFocus;
+let pendingOpenIds = [];
 const wrap = { get enabled() { return codeWrap ?? narrowCode.matches; }, toggle() {
   codeWrap = !wrap.enabled; wrapEdited = true; applyWrap(); queueState();
 } };
@@ -143,6 +144,16 @@ function applyNavigation() {
     stateReady = true;
     syncTabs();
   }
+  if (pendingOpenIds.length) {
+    const remaining = [];
+    for (const id of pendingOpenIds) {
+      const view = findView(id);
+      if (view && !view.agent.ephemeral) openTab(view);
+      else if (!completeSnapshot) remaining.push(id);
+    }
+    pendingOpenIds = remaining;
+    syncTabs();
+  }
   const target = findView(pendingFocus);
   if (target) { pendingFocus = null; select(target, false, false); }
 }
@@ -157,6 +168,9 @@ async function readState() {
 function monitorOptions(args, input = false) {
   overview.options(args);
   if (args?.filter_status) explicitFilter = args.filter_status;
+  if (Array.isArray(args?.open_run_ids) && args.open_run_ids.length) {
+    pendingOpenIds = [...new Set(args.open_run_ids.map((id) => String(id || "").trim()).filter(Boolean))];
+  }
   if (input) inputFocus = args?.focus_subagent_id;
   if (args?.focus_subagent_id && (input || args.focus_subagent_id !== inputFocus)) pendingFocus = args.focus_subagent_id;
   if (!input) inputFocus = null;

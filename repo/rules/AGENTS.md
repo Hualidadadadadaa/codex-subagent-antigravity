@@ -10,7 +10,13 @@
 2. **上下文减脂与结构化交付**：代码修改与代码审查子代理默认传 `contract="worker_done"`，由后端自动提炼 `handoff_card`（`status` / `summary` / `changed_files` / `tests_run` / `risks` / `review_findings` 及 `severity_counts`）并裁减冗长思考与终端日志；向用户汇报时只保留核心结论、变更文件列表与测试/审查状态，详细过程引导用户在右侧 Codex Subagents 面板查看。
 3. **并行防冲突**：同时派发多个 `workspace-write` 子代理前，必须确认各自操作的文件范围无交集。若存在重叠文件，强制改为串行执行，或先使用独立 Git Worktree 隔离。
 4. **工作目录对齐**：调用 `codex_open_monitor`、`codex_spawn` 或 `codex_review` 时，除非用户另有指定，否则一律显式传入当前聊天窗口的活动工作区路径作为 `cwd`，确保侧边栏面板默认目录与当前窗口保持一致。
-5. **自动唤醒侧边栏与方案上下文同步**：在主对话派发后台任务、Grill Me 拷问或方案分析子代理时，自动把当前主对话的核心目标、在讨论的方案要点与待确认问题提炼为简洁 `extra_context` 传给子代理，并随即调用 `codex_open_monitor(cwd=..., focus_subagent_id=<subagent_id 或 run_id>, conversation_brief=<3~6 行方案简报>, suggested_questions=[2~3 条针对当前方案的快捷追问])`，唤醒侧边栏直接聚焦该子代理，方便用户随时在侧边栏追问或把结论一键带回主对话。
+5. **默认后台秒启 + 0.1 秒唤起侧边栏多标签 + 分段接力协议**：
+   - 主对话调用 `codex_spawn` 默认 `background=True`（秒拿 `run_id`，严禁同步阻塞卡死主对话）。若用户提到外部 Skill（如 `best-paper-skills`），主控先读出核心要求并提炼进 `extra_context` / `system_instructions`。
+   - 启动后**立即**调用 `codex_open_monitor(cwd=..., focus_subagent_id=<主聚焦 run_id>, open_run_ids=[<本次并行启动的全部 run_id>], conversation_brief=<3~6 行方案简报>, suggested_questions=[2~3 条快捷追问])`，在侧边栏自动展开全部运行中标签页（如「南/北双路验证」）供用户实时围观。
+   - **按模式收尾**：若是 Grill Me / 持续精修类任务，释放主对话让用户在侧边栏自由聊（聊完可一键「发回主对话」）；若是委托验证/南北对比任务，使用分段 `codex_wait([run_ids], timeout_seconds=90)` 接力等待（超时返回 `status="running"` 时继续接力，不报错），全部完成后只向用户汇报精简对比结论。
+6. **主对话按需选 GPT 模型派活**：
+   - 当用户说「选个 GPT 模型派活 / 看看有哪些 GPT 模型」时，先调用 `codex_list_models(family="gpt")`，直接展示带配额状态灯的精简 `compact_table` 供用户挑选；
+   - 若用户已明确指定具体 GPT 模型（如 `codex/gpt-6.3-astra`、`auto/gpt-6.3-astra`），直接精确透传给 `codex_spawn`。
 
 ---
 

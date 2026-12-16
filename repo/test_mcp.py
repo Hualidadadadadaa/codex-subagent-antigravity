@@ -266,7 +266,7 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
     async def test_default_model_precedence_and_empty_codex_home(self):
         self.cli_reply()
         for model in (None, "", " "):
-            spawned = await self.server.codex_spawn("default", cwd=str(self.workspace), model=model)
+            spawned = await self.server.codex_spawn("default", cwd=str(self.workspace), model=model, background=False)
             self.assertIsNone(spawned["model"])
             self.assertNotIn("-m", self.cli_call()["argv"])
             sent = await self.server.codex_send(spawned["subagent_id"], "continue", model=model)
@@ -279,7 +279,7 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"CODEX_SUBAGENT_DEFAULT_MODEL": "from-env"}):
             self.assertEqual(self.runner.list_available_models()["mcp_default_model"], "from-env")
             self.assertEqual((await self.server.codex_send(spawned["subagent_id"], "next", model=""))["model"], "from-env")
-            explicit = await self.server.codex_spawn("override", cwd=str(self.workspace), model="explicit")
+            explicit = await self.server.codex_spawn("override", cwd=str(self.workspace), model="explicit", background=False)
             self.assertEqual(explicit["model"], "explicit")
         if os.name == "posix":
             binary = self.case_dir / "no-execute"
@@ -391,7 +391,7 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
             return self.runner.CodexRunResult(ok=True, exit_code=0, thread_id=PARENT_THREAD)
 
         with patch.object(self.registry, "upsert_active_run", side_effect=save), patch.object(self.server, "execute_codex", new=burst):
-            result = await self.server.codex_spawn("events", cwd=str(self.workspace))
+            result = await self.server.codex_spawn("events", cwd=str(self.workspace), background=False)
         self.assertTrue(result["ok"])
         self.assertLess(len(writes), 8)
         self.assertTrue(all(tid != main_thread for tid, _ in writes))
@@ -402,7 +402,7 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
 
     async def test_deleted_run_stays_deleted_after_reopening(self):
         self.cli_reply()
-        result = await self.server.codex_spawn("record", cwd=str(self.workspace))
+        result = await self.server.codex_spawn("record", cwd=str(self.workspace), background=False)
         sid, rid = result["subagent_id"], result["run_id"]
         retained = self.server._runs[rid]
         self.assertIsNotNone(self.registry.get_active_run(rid))
@@ -509,7 +509,7 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
 
         self.cli_reply()
         table = {"enabled": True, "nested": {"quoted.key": ['"literal"', "中文\ntext", 3]}}
-        result = await self.server.codex_spawn("valid override", cwd=cwd, config_overrides={"fixture": table})
+        result = await self.server.codex_spawn("valid override", cwd=cwd, config_overrides={"fixture": table}, background=False)
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["sandbox"], "read-only")
         argv = self.cli_call()["argv"]
@@ -531,7 +531,7 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
         ):
             result = await self.server.codex_spawn(
                 "read supplied context", cwd=str(self.workspace),
-                context_files=["first.txt", "second.txt", "third.txt"], inline_context_files=True,
+                context_files=["first.txt", "second.txt", "third.txt"], inline_context_files=True, background=False,
             )
         self.assertTrue(result["ok"], result)
         prompt = self.cli_call()["prompt"]
@@ -711,7 +711,7 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
 
     async def test_wait_first_returns_already_completed_run(self) -> None:
         self.cli_reply()
-        completed = await self.server.codex_spawn("finish first", cwd=str(self.workspace))
+        completed = await self.server.codex_spawn("finish first", cwd=str(self.workspace), background=False)
         self.assertTrue(completed["ok"], completed)
         with patch.object(self.server, "execute_codex", new=block_execution):
             pending = await self.server.codex_spawn("hold open", cwd=str(self.workspace), background=True)
@@ -779,7 +779,7 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
     async def test_ephemeral_run_retains_only_redacted_status(self) -> None:
         self.cli_reply("ephemeral-output-sentinel")
         result = await self.server.codex_spawn(
-            "ephemeral-prompt-sentinel", cwd=str(self.workspace), name="ephemeral-name-sentinel", ephemeral=True,
+            "ephemeral-prompt-sentinel", cwd=str(self.workspace), name="ephemeral-name-sentinel", ephemeral=True, background=False,
         )
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["final_message"], "ephemeral-output-sentinel")
@@ -812,7 +812,7 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
             completed_ids = []
             with patch.object(self.server, "execute_codex", return_value=finished):
                 for _ in range(cap + 1):
-                    result = await self.server.codex_spawn("complete run", cwd=str(self.workspace), ephemeral=True)
+                    result = await self.server.codex_spawn("complete run", cwd=str(self.workspace), ephemeral=True, background=False)
                     self.assertTrue(result["ok"], result)
                     completed_ids.append(result["run_id"])
             self.assertIs(self.server.codex_poll(completed_ids[0])["ok"], False)
@@ -1233,7 +1233,7 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
 
     async def test_foreground_request_cancellation_reaps_tree(self):
         peer = self.slow_peer()
-        peer.call(2, "codex_spawn", prompt="interrupt foreground", cwd=str(self.workspace))
+        peer.call(2, "codex_spawn", prompt="interrupt foreground", cwd=str(self.workspace), background=False)
         snap = await self.wait_for_owner()
         peer.send("notifications/cancelled", {"requestId": 2})
         self.assertEqual(peer.receive()["error"]["code"], -32800)
@@ -1262,7 +1262,7 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
             # 1. danger-full-access allowed when MAX_SANDBOX permits it
             self.cli_reply("full access ok", thread_id=PARENT_THREAD)
             full_res = await self.server.codex_spawn(
-                "run desktop tool", cwd=str(self.workspace), sandbox="danger-full-access"
+                "run desktop tool", cwd=str(self.workspace), sandbox="danger-full-access", background=False
             )
             self.assertTrue(full_res["ok"], full_res)
             argv_full = self.cli_call()["argv"]
@@ -1271,7 +1271,7 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
             # 2. workspace-write automatically merges DEFAULT_ADD_DIRS on exec AND propagates to resume
             self.cli_reply("ww exec ok", thread_id=BRANCH_THREAD)
             ww_res = await self.server.codex_spawn(
-                "run workspace-write", cwd=str(self.workspace), sandbox="workspace-write"
+                "run workspace-write", cwd=str(self.workspace), sandbox="workspace-write", background=False
             )
             self.assertTrue(ww_res["ok"], ww_res)
             argv_ww = self.cli_call()["argv"]
@@ -1434,6 +1434,7 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
                 cwd=str(self.workspace),
                 sandbox="workspace-write",
                 contract="worker_done",
+                background=False,
             )
             self.assertTrue(spawned["ok"], spawned)
             sv = spawned["short_view"]
@@ -1452,7 +1453,7 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(polled["short_view"]["status"], "done")
 
             # Also verify non-contract spawn never includes command output_preview
-            plain = await self.server.codex_spawn("plain check", cwd=str(self.workspace))
+            plain = await self.server.codex_spawn("plain check", cwd=str(self.workspace), background=False)
             self.assertIn("short_view", plain)
             self.assertNotIn("output_preview", plain["commands_run"][0])
 
@@ -1497,7 +1498,7 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
             patch.object(self.server, "_auto_switch_backoff_seconds", return_value=0.0),
         ):
             res = await self.server.codex_spawn(
-                "test 429", cwd=str(self.workspace), model="apcasa/gpt-6.3-astra"
+                "test 429", cwd=str(self.workspace), model="apcasa/gpt-6.3-astra", background=False
             )
             self.assertFalse(res["ok"])
             self.assertEqual(res["status"], "needs_action")
@@ -1507,7 +1508,7 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
 
             attempted_models.clear()
             res_auto = await self.server.codex_spawn(
-                "test auto 429", cwd=str(self.workspace), model="auto/gpt-6.3-astra"
+                "test auto 429", cwd=str(self.workspace), model="auto/gpt-6.3-astra", background=False
             )
             self.assertFalse(res_auto["ok"])
             self.assertEqual(res_auto["status"], "needs_action")
@@ -1569,7 +1570,7 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
             patch.object(self.server, "fetch_magpie_route", return_value=fake_route),
         ):
             res = await self.server.codex_spawn(
-                "diag test", cwd=str(self.workspace), model="auto/gpt-6.3-astra"
+                "diag test", cwd=str(self.workspace), model="auto/gpt-6.3-astra", background=False
             )
             self.assertFalse(res["ok"])
             self.assertEqual(res["magpie_route"]["trace"], fake_route["trace"])
@@ -1615,6 +1616,28 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(res.get("needs_action"))
             self.assertEqual(res["short_view"]["status"], "needs_action")
             self.assertIn("Fail-Closed", res["short_view"]["next_step"])
+
+        # Also cover missing/empty review output with exit_code=0 -> must still fail-closed
+        async def fake_exec_empty_review(**kwargs):
+            is_review = kwargs.get("sandbox") == "read-only"
+            return self.runner.CodexRunResult(
+                ok=True,
+                exit_code=0,
+                thread_id=kwargs.get("session_id") or (BRANCH_THREAD if is_review else PARENT_THREAD),
+                final_message="" if is_review else writer_ok,
+                cwd=kwargs.get("cwd"),
+                model=kwargs.get("model"),
+                sandbox=kwargs.get("sandbox"),
+            )
+
+        with patch.object(self.server, "execute_codex", side_effect=fake_exec_empty_review):
+            res_empty = await self.server.codex_write_review_loop(
+                "fix auth empty review", cwd=str(self.workspace), writer_model="auto/gpt-6.3-astra"
+            )
+            self.assertFalse(res_empty["ok"], res_empty)
+            self.assertEqual(res_empty["status"], "review_incomplete")
+            self.assertTrue(res_empty.get("needs_action"))
+            self.assertEqual(res_empty["short_view"]["status"], "needs_action")
 
     def test_atomic_workspace_locks_overlap_and_stale_reap(self) -> None:
         sub_dir = self.workspace / "nested" / "pkg"
@@ -1715,6 +1738,76 @@ class OfflineRegression(unittest.IsolatedAsyncioTestCase):
 
         snap = await self.server.codex_ui_snapshot()
         self.assertEqual(snap["conversation_brief"]["brief"], brief["brief"])
+
+    async def test_default_background_spawn_open_run_ids_and_segmented_wait(self) -> None:
+        with patch.object(self.server, "execute_codex", new=block_execution):
+            # 1. codex_spawn defaults to background=True and guides waking codex_open_monitor
+            south = await self.server.codex_spawn("方向南验证", cwd=str(self.workspace), name="south")
+            north = await self.server.codex_spawn("方向北验证", cwd=str(self.workspace), name="north")
+            try:
+                self.assertTrue(south.get("background"))
+                self.assertEqual(south["status"], "running")
+                self.assertIn("codex_open_monitor", south["short_view"]["next_step"])
+                rid_s, rid_n = south["run_id"], north["run_id"]
+
+                # 2. codex_open_monitor passes through open_run_ids + focus_subagent_id
+                opened = await self.server.codex_open_monitor(
+                    cwd=str(self.workspace),
+                    focus_subagent_id=rid_s,
+                    open_run_ids=[rid_s, rid_n],
+                )
+                self.assertTrue(opened["ok"], opened)
+                self.assertEqual(opened["focus_subagent_id"], rid_s)
+                self.assertEqual(opened["open_run_ids"], [rid_s, rid_n])
+
+                # 3. Segmented codex_wait timeout returns ok=True + progress + relay next_step (never errors)
+                seg = await self.server.codex_wait([rid_s, rid_n], timeout_sec=1)
+                self.assertTrue(seg["ok"], seg)
+                self.assertTrue(seg["timed_out"])
+                self.assertEqual(seg["status"], "running")
+                self.assertEqual(len(seg["still_running"]), 2)
+                self.assertEqual(len(seg["progress"]), 2)
+                self.assertIn("codex_wait", seg["next_step"])
+            finally:
+                await self.server.codex_cancel(south["run_id"])
+                await self.server.codex_cancel(north["run_id"])
+
+    async def test_list_models_gpt_family_sort_and_spawn_suggestions(self) -> None:
+        raw_models = [
+            {"slug": "auto/claude-opus-5-5", "display_name": "Claude Opus 5.5", "description": "", "supported_reasoning_efforts": ["high"]},
+            {"slug": "gongyi/gpt-6.3-astra", "display_name": "GPT 6.3 gongyi", "description": "", "supported_reasoning_efforts": ["high"]},
+            {"slug": "codex/gpt-6.3-astra", "display_name": "GPT 6.3 codex", "description": "", "supported_reasoning_efforts": ["high"]},
+            {"slug": "auto/gpt-6.3-astra", "display_name": "GPT 6.3 auto", "description": "", "supported_reasoning_efforts": ["high"]},
+            {"slug": "auto/o3-mini", "display_name": "o3 mini auto", "description": "", "supported_reasoning_efforts": ["medium"]},
+            {"slug": "auto/deepseek-v4", "display_name": "DeepSeek", "description": "", "supported_reasoning_efforts": ["high"]},
+        ]
+        quotas = {
+            "gongyi": {"status": "exhausted", "remaining": 0, "label": "已用尽 0%"},
+            "codex": {"status": "ok", "remaining": 90, "label": "剩余 90%"},
+        }
+        with (
+            patch.object(self.runner, "_catalog_models", return_value=raw_models),
+            patch.object(self.runner, "_live_gateway_models", return_value=[]),
+            patch.object(self.runner, "_local_magpie_quotas", return_value=quotas),
+        ):
+            res = self.server.codex_list_models(family="gpt")
+            slugs = [m["slug"] for m in res["models"]]
+            self.assertEqual(
+                slugs,
+                ["auto/gpt-6.3-astra", "auto/o3-mini", "codex/gpt-6.3-astra", "gongyi/gpt-6.3-astra"],
+            )
+            self.assertIn("| 模型 ID | 配额状态 |", res["compact_table"])
+            self.assertIn("auto/gpt-6.3-astra", res["compact_table"])
+            self.assertNotIn("claude-opus", res["compact_table"])
+
+            # Shorthand model name passes through cleanly with closest healthy suggestions
+            with patch.object(self.server, "execute_codex", new=block_execution):
+                sp = await self.server.codex_spawn("try shorthand", cwd=str(self.workspace), model="gpt-6.3")
+                try:
+                    self.assertEqual(sp["model"], "gpt-6.3")
+                    self.assertIn("auto/gpt-6.3-astra", sp.get("model_suggestions") or [])
+                finally:
+                    await self.server.codex_cancel(sp["run_id"])
 
 
 def live_server_parameters(temp: Path, workspace: Path) -> StdioServerParameters:
@@ -1819,7 +1912,7 @@ async def run_live() -> None:
             spawned = await call_tool(
                 session, "codex_spawn", name="live-parent", model=LIVE_MODEL, reasoning_effort="low",
                 cwd=str(workspace), sandbox="read-only", context_files=[handoff_file.name], inline_context_files=True,
-                extra_context=f"context_code: {expected['context_code']}", output_schema=schema,
+                extra_context=f"context_code: {expected['context_code']}", output_schema=schema, background=False,
                 prompt=("Return file_code from the inline file and context_code from parent_context in the given JSON schema. "
                         "Remember both codes for future turns. Use only the supplied handoff; do not call tools."),
             )

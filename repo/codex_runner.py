@@ -587,8 +587,33 @@ def _live_gateway_models(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def list_available_models(query: str | None = None) -> dict[str, Any]:
-    """List configured models, merging live local gateway models (e.g. Magpie) when reachable."""
+def _quota_health_rank(quota: dict[str, Any] | None) -> tuple[int, int]:
+    if not isinstance(quota, dict):
+        return (1, -1)
+    st = str(quota.get("status") or "unknown").lower()
+    rank = {"ok": 3, "low": 2, "unknown": 1, "exhausted": 0}.get(st, 1)
+    rem = quota.get("remaining")
+    rem_val = int(rem) if isinstance(rem, (int, float)) else -1
+    return (rank, rem_val)
+
+
+def _quota_lamp(quota: dict[str, Any] | None) -> str:
+    if not isinstance(quota, dict):
+        return "⚪ 未知"
+    st = str(quota.get("status") or "unknown").lower()
+    lamp = {"ok": "🟢", "low": "🟡", "exhausted": "🔴"}.get(st, "⚪")
+    label = str(quota.get("label") or "").strip()
+    if not label:
+        label = {"ok": "可用", "low": "余量低", "exhausted": "已用尽"}.get(st, "未知")
+    return f"{lamp} {label}"
+
+
+def list_available_models(query: str | None = None, family: str | None = None) -> dict[str, Any]:
+    """List configured models, merging live local gateway models (e.g. Magpie) when reachable.
+
+    Supports optional `family` filtering (e.g. `"gpt"`, `"claude"`) and sorts Magpie `auto/`
+    routing groups + healthy quotas first, returning a compact Markdown table for chat display.
+    """
     home = get_codex_home()
     config_signature = file_signature(home / "config.toml")
     cfg = _read_config(config_signature)
@@ -602,15 +627,41 @@ def list_available_models(query: str | None = None) -> dict[str, Any]:
             seen.add(live_row["slug"])
     quotas = _local_magpie_quotas(cfg)
     q = (query or "").strip().lower()
-    models = [
-        dict(
-            row,
-            supported_reasoning_efforts=list(row["supported_reasoning_efforts"]),
-            quota=_quota_for_slug(row["slug"], quotas),
+    fam = (family or "").strip().lower()
+    indexed_models: list[tuple[int, dict[str, Any]]] = []
+    for idx, row in enumerate(rows):
+        slug = str(row.get("slug") or "")
+        if fam and _model_family(slug) != fam:
+            continue
+        if q and q not in f"{slug} {row.get('display_name', '')} {row.get('description', '')}".lower():
+            continue
+        indexed_models.append(
+            (
+                idx,
+                dict(
+                    row,
+                    supported_reasoning_efforts=list(row["supported_reasoning_efforts"]),
+                    quota=_quota_for_slug(slug, quotas),
+                ),
+            )
         )
-        for row in rows
-        if not q or q in f"{row['slug']} {row['display_name']} {row['description']}".lower()
-    ]
+
+    def _sort_key(pair: tuple[int, dict[str, Any]]) -> tuple[int, int, int, int]:
+        idx, m = pair
+        slug_l = str(m.get("slug") or "").lower()
+        route_tier = 0 if slug_l.startswith("auto/") else (1 if slug_l.startswith("group/") else 2)
+        q_rank, q_rem = _quota_health_rank(m.get("quota"))
+        return (route_tier, -q_rank, -q_rem, idx)
+
+    if fam:
+        indexed_models.sort(key=_sort_key)
+    models = [m for _, m in indexed_models]
+
+    table_lines = ["| 模型 ID | 配额状态 |", "| :--- | :--- |"]
+    for m in models[:40]:
+        table_lines.append(f"| `{m['slug']}` | {_quota_lamp(m.get('quota'))} |")
+    compact_table = "\n".join(table_lines)
+
     return {
         "mcp_default_model": resolve_model(),
         "mcp_default_reasoning_effort": DEFAULT_EFFORT,
@@ -623,7 +674,9 @@ def list_available_models(query: str | None = None) -> dict[str, Any]:
         "codex_config_model": cfg.get("model"),
         "codex_config_reasoning_effort": cfg.get("model_reasoning_effort"),
         "catalog_path": str(catalog_path) if catalog_path else None,
+        "family": fam or None,
         "total_matched": len(models),
+        "compact_table": compact_table,
         "models": models,
     }
 

@@ -935,6 +935,12 @@ async def _launch_run(
     if background:
         # Yield briefly so the subprocess can spawn immediately
         await asyncio.sleep(0.05)
+        cwd_arg = initial_options.get("cwd") or ""
+        wake_step = (
+            f"立即调用 codex_open_monitor(cwd={cwd_arg!r}, focus_subagent_id='{run_id}', "
+            f"open_run_ids=['{run_id}'], conversation_brief=...) 唤醒侧边栏直播；"
+            f"随后按需移交侧边栏自由聊，或分段调用 codex_wait(['{run_id}']) 接力等待。"
+        )
         bg_out = {
             "run_id": run_id,
             "status": run.status,
@@ -944,9 +950,9 @@ async def _launch_run(
             "reasoning_effort": initial_options["reasoning_effort"],
             "sandbox": initial_options["sandbox"],
             "cwd": initial_options["cwd"],
-            "hint": "Call `codex_poll(run_id)` for live progress or `codex_wait([run_id])` to await completion.",
+            "hint": wake_step,
         }
-        bg_out["short_view"] = build_short_view(bg_out, mode=mode)
+        bg_out["short_view"] = build_short_view(bg_out, mode=mode, next_step=wake_step)
         return bg_out
 
     try:
@@ -957,14 +963,48 @@ async def _launch_run(
         raise
 
 
+def _suggest_similar_models(requested: str | None) -> list[str]:
+    """Return closest healthy model slugs when a caller passes a shorthand/unlisted model name."""
+    raw = (requested or "").strip()
+    if not raw:
+        return []
+    try:
+        catalog = list_available_models()
+    except Exception:
+        return []
+    models = catalog.get("models") or []
+    if not models:
+        return []
+    raw_l = raw.lower()
+    if any(str(m.get("slug") or "").lower() == raw_l for m in models):
+        return []
+    tokens = [t for t in re.split(r"[/\-_\s]+", raw_l) if t]
+    scored: list[tuple[int, int, str]] = []
+    for m in models:
+        slug = str(m.get("slug") or "")
+        slug_l = slug.lower()
+        score = sum(2 for t in tokens if t in slug_l)
+        if raw_l in slug_l:
+            score += 5
+        if score <= 0:
+            continue
+        route_bonus = 2 if slug_l.startswith("auto/") else (1 if slug_l.startswith("group/") else 0)
+        q_status = str((m.get("quota") or {}).get("status") or "unknown").lower()
+        q_bonus = 0 if q_status == "exhausted" else 1
+        scored.append((-(score + route_bonus + q_bonus), len(slug), slug))
+    scored.sort()
+    return [slug for _, _, slug in scored[:5]]
+
+
 @mcp.tool()
-def codex_list_models(query: str | None = None) -> dict[str, Any]:
-    """List available Codex models, their slugs, display names, and supported reasoning efforts.
+def codex_list_models(family: str = "", query: str | None = None) -> dict[str, Any]:
+    """List available Codex/Magpie models with quota health, optional family filter (e.g. 'gpt'), and compact table.
 
     Args:
+        family: Optional model family filter (e.g. "gpt", "claude", "deepseek"). When set, sorts `auto/` routes and healthy quotas first.
         query: Optional case-insensitive filter on slug, name or description.
     """
-    return list_available_models(query=query)
+    return list_available_models(query=query, family=family or None)
 
 
 @mcp.tool()
@@ -989,9 +1029,9 @@ async def codex_spawn(
     config_overrides: dict[str, Any] | None = None,
     profile: str | None = None,
     ephemeral: bool = False,
-    background: bool = False,
+    background: bool = True,
 ) -> dict[str, Any]:
-    """Launch a new Codex CLI subagent with structured context handoff.
+    """Launch a new Codex CLI subagent with structured context handoff (defaults to background=True for instant side-pane wake).
 
     Args:
         prompt: The task/instructions for the subagent.
@@ -1013,15 +1053,16 @@ async def codex_spawn(
         config_overrides: Optional dict of Codex `-c key=value` overrides.
         profile: Optional Codex config profile name when unsafe overrides are enabled.
         ephemeral: Use an ephemeral Codex session and retain only redacted run status in the registry.
-        background: If True, return `run_id` immediately so multiple subagents can run in parallel.
+        background: Defaults to True so `run_id` returns immediately for instant `codex_open_monitor` wake; pass False only for blocking synchronous execution.
     """
     eff_effort = reasoning_effort or DEFAULT_EFFORT
+    suggestions = _suggest_similar_models(model) if model else []
 
     if cwd:
         _remember_workspace_cwd(cwd)
     if extra_context and extra_context.strip() and not ephemeral:
         _save_conversation_brief(extra_context, cwd=cwd)
-    return await _launch_run(
+    result = await _launch_run(
         mode="exec",
         prompt=prompt,
         raw_prompt_preview=_preview(prompt, 400),
@@ -1046,6 +1087,12 @@ async def codex_spawn(
         contract=contract,
         background=background,
     )
+    if suggestions and isinstance(result, dict):
+        result["model_suggestions"] = suggestions
+        result["model_note"] = (
+            f"模型 {model!r} 未精确匹配当前目录，已原样透传；最接近的可用候选：{', '.join(suggestions)}。"
+        )
+    return result
 
 
 @mcp.tool()
@@ -1630,7 +1677,8 @@ async def codex_write_review_loop(
             isinstance(last_review_card, dict)
             and last_review_card.get("contract") == "worker_done"
             and not bool(last_review_card.get("fallback_parsed"))
-            and last_review_card.get("status") not in ("failed", "blocked")
+            and last_review_card.get("status") in ("done", "needs_review")
+            and isinstance(last_review_card.get("review_findings"), list)
             and bool(str(last_review_card.get("summary") or "").strip())
         )
         if not review_valid:
@@ -1789,21 +1837,26 @@ async def _finished_task_result(run: ActiveRun, task: asyncio.Task[dict[str, Any
 @mcp.tool()
 async def codex_wait(
     run_ids: list[str],
-    timeout_seconds: int = 300,
+    timeout_seconds: int = 90,
+    timeout_sec: int | None = None,
     return_when: str = "all",
 ) -> dict[str, Any]:
-    """Wait for one or more background Codex subagent runs to complete.
+    """Wait for one or more background Codex subagent runs in safe 90s segments.
 
-    Already finished ephemeral runs return their retained status summary.
+    If the segment timeout expires while runs are still active, returns ok=True with live
+    progress summaries and a `next_step` telling the coordinator to relay `codex_wait` again
+    rather than failing.
 
     Args:
         run_ids: List of `run_id` values to wait for.
-        timeout_seconds: Max seconds to wait before returning partial status.
+        timeout_seconds: Max seconds for this wait segment (default 90s to avoid client timeouts).
+        timeout_sec: Optional alias for `timeout_seconds`.
         return_when: "all" (wait for every run) or "first" (return as soon as any run finishes).
     """
+    eff_timeout = timeout_sec if timeout_sec is not None else timeout_seconds
     if return_when not in ("all", "first"):
         return {"ok": False, "error": "return_when must be 'all' or 'first'."}
-    if timeout_seconds <= 0:
+    if eff_timeout <= 0:
         return {"ok": False, "error": "timeout_seconds must be greater than 0."}
 
     missing = [rid for rid in run_ids if rid not in _runs]
@@ -1827,17 +1880,44 @@ async def codex_wait(
         rw = asyncio.FIRST_COMPLETED if return_when == "first" else asyncio.ALL_COMPLETED
         done, pending = await asyncio.wait(
             pending,
-            timeout=timeout_seconds,
+            timeout=eff_timeout,
             return_when=rw,
         )
         for task in done:
             run = pending_map[task]
             results[run.run_id] = await _finished_task_result(run, task)
 
+    still_summaries = [pending_map[task].summary() for task in pending]
+    still_ids = [item["run_id"] for item in still_summaries]
+    progress = [
+        {
+            "run_id": item["run_id"],
+            "name": item.get("name"),
+            "status": item.get("status"),
+            "elapsed_seconds": item.get("elapsed_seconds"),
+            "last_event": (item.get("progress") or {}).get("last_event_type"),
+            "commands_count": (item.get("progress") or {}).get("commands_count", 0),
+        }
+        for item in still_summaries
+    ]
+    timed_out = len(still_summaries) > 0
+    if timed_out:
+        next_step = (
+            f"分段等待（{eff_timeout}s）到期，仍有 {len(still_ids)} 个子代理运行中；"
+            f"请继续调用 codex_wait({still_ids!r}) 接力等待，或在侧边栏实时查看进度。"
+        )
+    else:
+        next_step = "所有等待的子代理已完成，请向用户汇报精简结论与变更文件。"
+
     return {
+        "ok": True,
+        "status": "running" if timed_out else "done",
+        "timed_out": timed_out,
         "completed": results,
-        "still_running": [pending_map[task].summary() for task in pending],
+        "still_running": still_summaries,
+        "progress": progress,
         "missing_run_ids": missing,
+        "next_step": next_step,
     }
 
 
@@ -2427,6 +2507,7 @@ async def _build_ui_snapshot_async(limit: int = 100, *, explicit_cwd: str | None
 async def codex_open_monitor(
     filter_status: str | None = None,
     focus_subagent_id: str | None = None,
+    open_run_ids: list[str] | None = None,
     cwd: str | None = None,
     conversation_brief: str | None = None,
     suggested_questions: list[str] | None = None,
@@ -2436,6 +2517,7 @@ async def codex_open_monitor(
     Args:
         filter_status: Optional initial status filter for the monitor.
         focus_subagent_id: Optional subagent_id or run_id to focus immediately in the monitor.
+        open_run_ids: Optional list of run_ids or subagent_ids to auto-open as top tabs (e.g. parallel A/B runs).
         cwd: Optional active workspace directory to bind as the default project path in the monitor.
         conversation_brief: Optional concise summary of the current main-chat goal/plan to show in the pane.
         suggested_questions: Optional list of up to 4 quick follow-up prompts for the user to click in the pane.
@@ -2474,6 +2556,10 @@ async def codex_open_monitor(
         snapshot["filter_status"] = _clip_bytes(filter_status, 120)
     if focus_subagent_id is not None:
         snapshot["focus_subagent_id"] = _clip_bytes(focus_subagent_id, 384)
+    if open_run_ids:
+        cleaned_ids = [_clip_bytes(str(rid).strip(), 128) for rid in open_run_ids if str(rid or "").strip()][:12]
+        if cleaned_ids:
+            snapshot["open_run_ids"] = cleaned_ids
     return snapshot
 
 
